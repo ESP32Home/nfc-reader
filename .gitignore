@@ -39,6 +39,7 @@
 *.app
 
 # Build directories
+.pio/
 [Bb]uild/
 [Bb]uild-*/
 cmake-build-*/
