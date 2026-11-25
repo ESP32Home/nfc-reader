@@ -2,26 +2,51 @@
 
 ## Problem and intended result
 
-The assembled reader shares a two-wire bus with the onboard OLED. Establish in order that both devices acknowledge, the reader answers a command, and a newly presented card produces a complete visible UID. Follow the [firmware contract](../../../../../specification/reader.md) and the hardware references in [WORKFLOW.md](../../../../../WORKFLOW.md).
+The owner moved the PN532 to HSU after intermittent communication on the shared I²C bus. Verify that the OLED alternates between `OK` and the NFC health result every five seconds and the reader answers the version command consistently. The later card milestone requires a complete visible UID. Follow the [firmware contract](../../../../../specification/reader.md) and the hardware references in [WORKFLOW.md](../../../../../WORKFLOW.md).
 
 ## Design decisions
 
 | Choice | Proposal and rationale | Confidence | Status |
 | --- | --- | --- | --- |
 | Build baseline | Adopt the nfc_audio PlatformIO baseline: environment esp32c3, platform espressif32, board esp32-c3-devkitm-1, Arduino framework, serial monitor 115200. Confirm the build and board behavior separately. | High | closed |
-| Bus and wiring | Use the pin map, bus speed and addresses in the firmware specification. The harness provides four conductors. | High | closed |
+| Bus and wiring | Keep the OLED on GPIO5/GPIO6 I²C and use the owner's crossed GPIO21/GPIO20 HSU wiring for the PN532. Keep the USB monitor on the native USB interface. | High | closed |
+| PN532 diagnostic driver | Use Seeed Studio PN532-Arduino v1.1.0 with the hardware HSU transport. Report command ACK failures and firmware-version response failures separately. | High | closed |
 
 ## Open points
 
 | Choice | Proposal and verification | Confidence | Status |
 | --- | --- | --- | --- |
-| PN532 driver | Evaluate the polling transport linked from the Electro device spec. Verify that the chosen version works without IRQ/reset, uses the shared bus and bounds readiness waits. The prototype's 0xFF pin arguments are insufficient evidence. Record the selected dependency and version. | Medium | open |
-| OLED driver and geometry | Check the controller, visible window and offsets against the Electro board reference. Select a shared-bus driver and confirm that a complete UID fits on the actual display, wrapping if needed. | Medium | open |
+| OLED geometry | Confirm that the alternating `OK` and NFC status frames render correctly on the actual panel. For the later card milestone, check that a complete UID fits, wrapping if needed. | Medium | open |
 
 ## Implementation and acceptance sequence
 
 1. When implementation is requested, inspect the prototype configuration and pin definitions. Configure the C3 target, select the drivers, build, and record the exact environment and versions.
-2. Before powered tests, obtain the Electro bench record for continuity, suitable PN532 VCC and 3.3 V-compatible SDA/SCL levels. Keep hardware validation pending until these checks are recorded.
-3. Check the OLED alone as described in the device checklist. On the assembled bus capture a serial scan including 0x3C and 0x24. Capture the returned PN532 firmware version separately.
+2. Before powered tests, verify continuity, PN532 VCC suitability, common ground and ESP32-compatible UART levels.
+3. Check for OLED acknowledgement at `0x3C` and visually confirm both five-second phases. Capture multiple PN532 firmware-version reports over the native USB console to verify that HSU responds consistently.
 4. Present the supplied card, record its full UID and check the OLED against the returned bytes. Remove and present it again. Capture a fresh read and confirm the same UID appears without reset.
 5. Return the build result, serial evidence, display observation and outstanding checks to the Electro packet. Mark each unrun check pending.
+
+## Cucumber v1.1 HSU diagnostic
+
+The [Cucumber handoff](handoff-cucumber-hsu.md) requests an alternate-controller test after the C3 repeatedly timed out waiting for the command ACK. Add a separate ESP32-S2 Arduino target and preserve the C3 OLED diagnostic. The [reader specification](../../../../../specification/reader.md) defines both targets.
+
+| Decision | Proposal and rationale | Confidence | Status |
+| --- | --- | --- | --- |
+| S2 build | Use the ESP32-S2-Saola-1 definition for its ESP32-S2 and 4 MB flash settings. Use explicit UART0 console pins and internal RAM for the diagnostic. | High | closed |
+| HSU commands | Share the firmware-version check across targets. On S2, configure normal mode and finite passive activation retries through the HSU transport, then distinguish a valid empty poll from a failed exchange. | High | closed |
+| Card presentation | Log a changed UID immediately and rearm the same UID after two consecutive valid empty polls. Quiet empty polls and print a periodic heartbeat. | High | closed |
+| Bench verification | Confirm the UART wiring and electrical prerequisites, then capture the startup banner, two version successes and two presentations of the S50 card on the DEBUG port. | Medium | open |
+
+## Cucumber v1.1 I²C comparison
+
+The [I²C handoff](handoff-cucumber-i2c.md) reports that a valid outgoing HSU command produced no visible full-swing ACK. Add an I²C comparison target with the existing Cucumber harness and DEBUG console. See the [firmware contract](../../../../../specification/reader.md#cucumber-v11-i²c-bench-diagnostic).
+
+| Decision | Proposal and rationale | Confidence | Status |
+| --- | --- | --- | --- |
+| Test target | Add `cucumber_s2_i2c` with GPIO16 SDA, GPIO17 SCL, 100 kHz and address `0x24`. Keep HSU available on both existing targets. | High | closed |
+| Transport | Keep the pinned PN532 command definitions. Use a local Wire transport to bound waits and handle the write status, ready status, short reads and response validation explicitly. Share Cucumber UID polling across builds. | High | closed |
+| Bench verification | Verify the electrical prerequisites and record the address, command ACK, version response and two reads of the same card on DEBUG. Capture the first failed stage and measured idle levels if the exchange fails. | Medium | open |
+
+### Empty-field single-read experiment
+
+The owner captured a valid ready response prefix with length three after the tag-poll ACK. The full response was absent from the decoded trace after the resend request. Build a separate diagnostic with a 15-second pause before I²C startup and one empty-field tag poll. Keep the existing bus and response timings. Read the expected 11 bytes in one transaction and validate the zero-target frame. Leave the standard diagnostics available for comparison.
