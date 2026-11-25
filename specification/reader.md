@@ -2,9 +2,17 @@
 
 ## Shared I²C bench diagnostic
 
-The active firmware polls the PN532 continuously from the same sketch on both boards. Both targets use address `0x24` at 100 kHz. `esp32c3` uses GPIO5 SDA and GPIO6 SCL with native USB serial. `cucumber_s2_i2c` uses GPIO16 SDA and GPIO17 SCL with DEBUG UART0. Both consoles use 115200 baud.
+The ESP32-C3 uses the OLED’s native 72×40 layout. At startup it shows two large centered rows, `SCAN` above `TAG`. Each new four-byte UID appears as two centered rows of four uppercase hex digits, preserving byte order and leading zeros. All digits must fit within the visible panel. Longer Type A UIDs use a smaller font. After confirmed removal of the last tag, the prompt returns. The OLED uses software I²C on GPIO5 SDA and GPIO6 SCL. The ESP32-S2 uses the serial event output alone.
 
-Startup checks the address, firmware version and normal-mode configuration, then polls for one ISO/IEC 14443A target with a 500 ms pause between successful polls. The sketch validates the frame and checksum, then prints a newly detected 4-, 7- or 10-byte UID in hexadecimal, preserving leading zeros. Two consecutive valid empty polls mark removal and rearm the UID report. A transport error breaks that sequence. The serial console reports status every ten seconds while polling is active. Verify the reader supply and 3.3 V-compatible SDA/SCL pull-ups per the [Electro bench procedure](../../../VectorMind/electro-context/projects/nfc-reader/README.md#i²c-comparison-on-the-cucumber).
+The active firmware polls the PN532 continuously from the same sketch on both boards. Both targets use address `0x24` at 100 kHz. For the separate-reader bench wiring, `esp32c3` uses GPIO0 SDA and GPIO1 SCL with native USB serial. The onboard OLED is wired to GPIO5 and GPIO6. The PN532 lines require their own 3.3 V pull-ups. `cucumber_s2_i2c` uses GPIO16 SDA and GPIO17 SCL with DEBUG UART0. Both consoles use 115200 baud.
+
+Startup checks the address, firmware version and normal-mode configuration, then logs the active scan mode, interval and removal debounce. Both targets use `kDefaultScanConfig` in `src/main.cpp`. The current bench defaults are Jewel/Topaz only, back-to-back scans and a 250 ms removal debounce. A zero interval starts the next scan as soon as the current cycle finishes. A positive interval sets the minimum time between cycle starts. An I²C error can extend the cycle while the reader recovers.
+
+Type A only runs one ISO/IEC 14443A scan per cycle. Jewel only runs one Jewel scan per cycle. Mixed mode scans Type A first and scans Jewel in the same cycle after a valid empty Type A reply.
+
+The built-in settings will serve as fallback defaults when persistent configuration is introduced. Serial is used for traces. Wi-Fi on both targets and Bluetooth LE on the ESP32-C3 are deferred.
+
+The sketch validates each frame and checksum and prints a newly detected UID on the first successful read. Type A tags expose 4-, 7- or 10-byte UIDs. Jewel returns a four-byte ID through its separate poll mode. The console prints `Tag UID:` for Type A and `Jewel tag UID:` for Jewel. For a reported tag, the first valid empty scan starts the removal debounce. The first valid empty scan at or after the debounce expires marks removal and rearms the UID report. A valid tag read of the corresponding technology or a transport failure clears the pending removal. After startup, serial output is limited to tag events. Verify the reader supply and 3.3 V-compatible SDA/SCL pull-ups per the [Electro bench procedure](../../../VectorMind/electro-context/projects/nfc-reader/README.md#i²c-comparison-on-the-cucumber).
 
 ## Earlier ESP32-C3 OLED and HSU diagnostic
 

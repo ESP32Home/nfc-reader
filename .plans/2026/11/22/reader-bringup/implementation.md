@@ -2,6 +2,32 @@
 
 Progress: [####################] 100%
 
+## C3 UID display
+
+The C3 uses U8g2 2.36.15 on a separate software I²C bus for the OLED. Both `esp32c3` and `cucumber_s2_i2c` built successfully. Visual confirmation of digit size and alignment on the panel is pending.
+
+## Back-to-back Topaz polling
+
+The shared defaults now select Jewel only, zero scheduled delay and 250 ms of removal debounce. A first successful UID reports immediately. An empty scan starts the removal timer and a later valid empty scan confirms removal once the timer expires. A valid tag read or an exchange failure clears the pending timer.
+
+Both targets passed `pio run -e esp32c3 -e cucumber_s2_i2c` using Espressif32 6.12.0 and Seeed PN532-Arduino 1.1.0. Bench timing and removal behavior await the owner's upload.
+
+## Topaz-only bench build
+
+Both targets built with Jewel only and a 500 ms interval in `kDefaultScanConfig`. Startup prints the active mode and interval. `pio run -e esp32c3 -e cucumber_s2_i2c` passed with the pinned Arduino ESP32 and Seeed PN532 dependencies. The owner confirmed that Topaz detection worked.
+
+## Jewel tag polling
+
+The owner identified the working tag as ISO/IEC 14443A and the unread WhizTags tag as Topaz 512 using NXP TagInfo. Both ESP32 targets now use the same primary Type A scan and run `InListPassiveTarget` with mode `0x04` after a valid empty Type A response. Jewel response IDs come from the four bytes following the target number and SENS_RES. UID and removal tracking are independent, and the Type A console event text is preserved. The polling cycle targets 500 ms start-to-start. [PN532 user manual, Jewel polling](https://www.nxp.com/docs/en/user-guide/141520.pdf#page=120)
+
+**Validation** `partial`. `pio run -e esp32c3 -e cucumber_s2_i2c` passed for both targets. No hardware was flashed for this change. Topaz identification and Type A regression testing await the next bench run.
+
+## Console output after startup
+
+The shared sketch keeps its startup diagnostics through the first successful reader initialization. After that, the serial console prints only `Tag UID:` and `Tag removed` events. Polling and recovery retain their existing timings. Both targets built with `pio run -e esp32c3 -e cucumber_s2_i2c`.
+
+The owner confirmed that the bundled white card works. The Electro project describes that card as S50. WhizTags sold both the Type 2 NTAG203 and the legacy Type 1 Topaz 512. The owner's other tags have yet to be identified by chip. [WhizTags seller listing](https://www.ozbargain.com.au/node/167997)
+
 **Validation** `partial`. Both shared continuous-polling targets built. The Cucumber is running the new firmware on COM8. ESP32-C3 hardware validation remains pending.
 
 ## Continuous UID polling

@@ -9,6 +9,7 @@
             "name": "PlatformIO",
             "includePath": [
                 "C:/dev/ESP32Home/nfc-reader/src",
+                "C:/dev/ESP32Home/nfc-reader/.pio/libdeps/esp32c3/U8g2/src",
                 "C:/Users/wassi/.platformio/packages/framework-arduinoespressif32/libraries/SPI/src",
                 "C:/Users/wassi/.platformio/packages/framework-arduinoespressif32/libraries/Wire/src",
                 "C:/dev/ESP32Home/nfc-reader/.pio/libdeps/esp32c3/NDEF",
@@ -243,6 +244,7 @@
                 "limitSymbolsToIncludedHeaders": true,
                 "path": [
                     "C:/dev/ESP32Home/nfc-reader/src",
+                    "C:/dev/ESP32Home/nfc-reader/.pio/libdeps/esp32c3/U8g2/src",
                     "C:/Users/wassi/.platformio/packages/framework-arduinoespressif32/libraries/SPI/src",
                     "C:/Users/wassi/.platformio/packages/framework-arduinoespressif32/libraries/Wire/src",
                     "C:/dev/ESP32Home/nfc-reader/.pio/libdeps/esp32c3/NDEF",

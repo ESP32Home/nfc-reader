@@ -62,3 +62,19 @@ The ready frame for the detected card advertises length `0x0C`. Read the 20-byte
 ### Continuous UID polling
 
 Poll both boards from the shared I²C sketch. Validate a full tag response, emit each new UID once, and rearm after two confirmed empty polls. Keep transient I²C errors separate from field-empty results. Verify a held card, removal and re-presentation without rebooting. Report periodic status independently of the poll interval.
+
+### Jewel tag polling
+
+The owner identified a WhizTags Topaz 512 with NXP TagInfo. Keep Type A as the first scan in each cycle. Run the separate PN532 Jewel scan after a valid empty Type A reply and keep presence state per technology. Aim for a 500 ms Type A start-to-start cycle when both exchanges fit. Check Type A and Jewel presentation, holding, removal and re-presentation separately on the bench.
+
+### Topaz-only bench build
+
+Put the scan mode and interval in one set of built-in defaults for both boards. Select Jewel only at 500 ms for the first Topaz 512 test. The owner will flash and monitor at 115200 baud. Confirm the startup mode, one UID event while the tag is held, one removal event and a fresh UID event when the tag is presented again. The built-in values will become the fallback for future persistent settings. Wi-Fi and Bluetooth LE are deferred.
+
+### Back-to-back Topaz polling
+
+Use the working Topaz-only mode and remove the scheduled wait between scans. Report arrival on the first valid UID and debounce removal for 250 ms starting with the first valid empty scan. Check quick taps, duplicate suppression during brief gaps, and a fresh UID event after confirmed removal. Measure the actual scan timing on the bench.
+
+### C3 UID display
+
+Use the onboard OLED on GPIO5/GPIO6 for the most recently scanned UID. Compare its two rows against the serial UID in read order and confirm that presenting a different tag replaces all eight digits. The parked S2 target shares the reader sketch and builds without the display library.
