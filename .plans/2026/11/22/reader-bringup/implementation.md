@@ -2,15 +2,45 @@
 
 Progress: [####################] 100%
 
+**Validation** `partial`. Both shared continuous-polling targets built. The Cucumber is running the new firmware on COM8. ESP32-C3 hardware validation remains pending.
+
+## Continuous UID polling
+
+Both targets run the same firmware. It polls one ISO/IEC 14443A target with a 500 ms pause, prints a newly detected UID once, and confirms removal after two valid empty polls. Transport errors interrupt the empty-poll sequence. The console reports the current state independently every ten seconds while polling is active.
+
+The 74-byte and 20-byte fixed reads reproduced timeouts while polling repeatedly. The final build uses the configured hardware I²C controller for setup, command writes and command ACKs. It uses open-drain GPIO reads for the poll response so it can choose the read length after seeing the ready bit and frame header. It issues STOP after the complete frame, then restores the hardware controller. Both targets built with `pio run -e esp32c3 -e cucumber_s2_i2c`. The Cucumber upload on COM8 passed image hash verification. [NXP PN532 I²C transfer rules](https://www.nxp.com/docs/en/user-guide/141520.pdf#page=43)
+
+After a full reader power cycle the Cucumber passed the address probe, reported PN532 firmware 1.6, and logged consecutive empty-field status reports without poll errors. The capture contains no UID or removal event from the final build. The first presentation, hold suppression, removal and re-presentation checks remain pending.
+
+## Card-present single-read experiment
+
+The shared sketch reads the complete 20-byte response observed for the card in one I²C transaction. It validates the checksum and prints the four-byte UID. `pio run -e esp32c3 -e cucumber_s2_i2c` passed for both targets.
+
+**Deployment** `pio run -e cucumber_s2_i2c -t upload --upload-port COM8` completed with the image hash verified. Serial capture at 115200 baud showed PN532 firmware 1.6 and `Tag poll PASS: UID 0D 72 08 07, valid checksum (32 ms)`. Three additional resets returned the same UID with valid checksums in 33, 33 and 32 ms. The card stayed in range for this check. Removal and re-presentation without rebooting remain outside this one-shot experiment. The ESP32-C3 build was not uploaded.
+
+## Shared I²C firmware
+
+The two active environments build the same one-shot test in `src/main.cpp` with the same PN532 I²C transport. `esp32c3` selects GPIO5/GPIO6 and native USB. `cucumber_s2_i2c` selects GPIO16/GPIO17 and DEBUG UART0. The former HSU and separate one-shot environments, legacy source and OLED dependency were removed. The [shared firmware specification](../../../../../specification/reader.md#shared-i²c-bench-diagnostic) and [return handoff](handoff-back.md) describe the active test.
+
+`pio run -e esp32c3 -e cucumber_s2_i2c` passed with PlatformIO Core 6.2.0, `espressif32@6.12.0`, Arduino `3.20017.241212+sha.dcc1105b`, and Seeed PN532 `1.1.0+sha.e44820e`. Boards are `esp32-c3-devkitm-1` and `esp32-s2-saola-1`. The images are `.pio/build/esp32c3/firmware.bin` (277,504 bytes) and `.pio/build/cucumber_s2_i2c/firmware.bin` (258,752 bytes).
+
+**Deployment** The owner ran the consolidated image on the Cucumber. The ESP32-C3 bench run is pending.
+
+**Cucumber card-present result** The analyzer captured `01 00 00 FF 0C F4 D5 4B 01 01 00` after `InListPassiveTarget`. The ready flag and `D5 4B 01` show that the PN532 detected one target. The PN532 length byte `0C` indicates a 20-byte I²C read including status and frame overhead. The 11-byte diagnostic read stopped before the UID and checksum, so its invalid-frame result (`-3`, 29 ms) is consistent with the expected-length check. A complete UID and checksum remain pending.
+
 ## Empty-field single-read experiment
 
 The owner supplied two logic-analyzer traces in which the PN532 returned an ACK and a ready response prefix `01 00 00 FF 03 FD` for `InListPassiveTarget`. Neither decoded interval shows a full tag response after the resend request and before the next command.
 
-The separate `cucumber_s2_i2c_empty_poll` target waits 15 seconds before initializing the bus, then attempts reader initialization and one tag poll. The tag response is acquired with an 11-byte read, covering the status and complete expected zero-target frame. The sketch validates the header, response code, checksum and zero target count, prints one result, and waits for reset. This test expects an empty antenna. Address, version and setup exchanges still use the baseline transport. The I²C clock, timeouts and RF settings match the I²C baseline.
+The separate `cucumber_s2_i2c_empty_poll` target attempts reader initialization and one tag poll at boot. The owner confirmed that resetting the Cucumber keeps DEBUG connected, so the earlier 15-second delay was removed. The tag response is acquired with an 11-byte read, covering the status and complete expected zero-target frame. The sketch validates the header, response code, checksum and zero target count, prints one result, and waits for reset. This test expects an empty antenna. Address, version and setup exchanges still use the baseline transport. The I²C clock, timeouts and RF settings match the I²C baseline.
 
-**Validation** `partial`. `pio run -e cucumber_s2_i2c_empty_poll -e cucumber_s2_i2c -e cucumber_s2_hsu -e esp32c3` built all four targets using the recorded Cucumber toolchain and PN532 library versions. Offline image validation passed for `.pio/build/cucumber_s2_i2c_empty_poll/firmware.bin` (258,832 bytes). The DEBUG bridge enumerated as `COM8`. Hardware results are pending.
+**Validation** `partial`. `pio run -e cucumber_s2_i2c_empty_poll -e cucumber_s2_i2c -e cucumber_s2_hsu -e esp32c3` built all four targets using the recorded Cucumber toolchain and PN532 library versions. Offline image validation passed for `.pio/build/cucumber_s2_i2c_empty_poll/firmware.bin` (258,832 bytes). The DEBUG bridge enumerated as `COM8`. One empty-field bench run passed.
 
-**Deployment** The experiment awaits the owner's flash and one empty-field run on DEBUG. See the [return handoff](handoff-back.md#empty-field-single-read-experiment).
+After removing the startup delay, `pio run -e cucumber_s2_i2c_empty_poll` passed and rebuilt the image at the same path. The bench captures below use the earlier image.
+
+**Deployment** The owner ran the one-shot firmware on the Cucumber. The first reported run stopped at an invalid version-command ACK. A subsequent run accepted firmware version 1.6 and logged `Empty-field test PASS: D5 4B 00, valid checksum (26 ms)`. The corresponding I²C trace showed busy status `00` followed by a complete read of `01 00 00 FF 03 FD D5 4B 00 E0 00`. Repeatability, the intermittent startup failure and the card-present response remain open. See the [return handoff](handoff-back.md#empty-field-single-read-experiment).
+
+With the supplied card held over the antenna, the owner captured the same complete zero-target frame and a 21 ms elapsed time on the original image. This verifies that this poll reported zero targets with the card in place. A detected card response has yet to be captured.
 
 ## I²C and HSU baseline
 

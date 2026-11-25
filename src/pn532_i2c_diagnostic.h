@@ -5,6 +5,8 @@
 #include <Wire.h>
 #include <cstring>
 
+#include "pn532_i2c_tag_read.h"
+
 class Pn532I2cDiagnostic {
 public:
     static constexpr uint8_t address = 0x24;
@@ -76,19 +78,38 @@ public:
         return decodeResponse(frame, length, payload);
     }
 
-#ifdef CUCUMBER_I2C_EMPTY_POLL_TEST
-    int16_t readEmptyPollResponse(uint8_t* payload, uint16_t timeout)
+    int16_t readTagPollResponse(uint8_t* payload, uint8_t capacity, uint16_t timeout,
+                                int sda, int scl, uint32_t clock, uint16_t wireTimeout)
     {
-        // Status, five header bytes, TFI/command/target count, checksum and postamble.
-        constexpr uint8_t length = 3;
-        uint8_t frame[length + 8];
-        const int8_t result = readReady(frame, sizeof(frame), millis(), timeout);
-        if (result != 0) {
-            return result;
+        // Wire fixes the read size up front. For tag responses, read the length while the bus is open.
+        uint8_t frame[74];
+        if (!Wire.end()) {
+            return PN532_TIMEOUT;
+        }
+        Pn532I2cTagRead tagBus(sda, scl, wireTimeout);
+        const uint32_t started = millis();
+        int frameSize = 0;
+        do {
+            frameSize = tagBus.read(address, frame, sizeof(frame));
+            if (frameSize != 0) {
+                break;
+            }
+            delay(2);
+        } while (millis() - started < timeout);
+
+        if (!Wire.begin(sda, scl, clock)) {
+            return PN532_TIMEOUT;
+        }
+        Wire.setTimeOut(wireTimeout);
+        if (frameSize <= 0) {
+            return frameSize == 0 ? PN532_TIMEOUT : frameSize;
+        }
+        const uint8_t length = frame[4];
+        if (length - 2 > capacity) {
+            return PN532_NO_SPACE;
         }
         return decodeResponse(frame, length, payload);
     }
-#endif
 
 private:
     uint8_t commandCode = 0;

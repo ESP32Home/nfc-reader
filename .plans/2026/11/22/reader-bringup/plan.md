@@ -49,4 +49,16 @@ The [I²C handoff](handoff-cucumber-i2c.md) reports that a valid outgoing HSU co
 
 ### Empty-field single-read experiment
 
-The owner captured a valid ready response prefix with length three after the tag-poll ACK. The full response was absent from the decoded trace after the resend request. Build a separate diagnostic with a 15-second pause before I²C startup and one empty-field tag poll. Keep the existing bus and response timings. Read the expected 11 bytes in one transaction and validate the zero-target frame. Leave the standard diagnostics available for comparison.
+The owner captured a valid ready response prefix with length three after the tag-poll ACK. The full response was absent from the decoded trace after the resend request. Build a separate diagnostic with one empty-field tag poll. The owner confirmed that reset keeps the DEBUG connection open, so the test starts at boot. Keep the existing bus and response timings. Read the expected 11 bytes in one transaction and validate the zero-target frame. Leave the standard diagnostics available for comparison.
+
+### Shared I²C firmware
+
+The owner requested two targets running the current one-shot test. Keep `esp32c3` for GPIO5/GPIO6 and native USB, and `cucumber_s2_i2c` for GPIO16/GPIO17 and DEBUG UART0. Both targets use one sketch and the existing PN532 transport. Retire HSU, OLED diagnostics and the separate Cucumber experiment target. Build both targets and record the first on-board comparison separately.
+
+### Card-present single-read experiment
+
+The ready frame for the detected card advertises length `0x0C`. Read the 20-byte I²C frame in one transaction, validate the checksum and print the four-byte UID. Build both targets, flash the connected Cucumber, and capture the UID on DEBUG across resets.
+
+### Continuous UID polling
+
+Poll both boards from the shared I²C sketch. Validate a full tag response, emit each new UID once, and rearm after two confirmed empty polls. Keep transient I²C errors separate from field-empty results. Verify a held card, removal and re-presentation without rebooting. Report periodic status independently of the poll interval.
