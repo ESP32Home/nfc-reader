@@ -28,6 +28,11 @@ constexpr uint16_t kWireTimeoutMs = 25;
 constexpr uint16_t kResponseTimeoutMs = 150;
 constexpr uint32_t kRecoveryIntervalMs = 2000;
 constexpr uint8_t kJewelPollMode = 0x04;
+#if defined(NFC_PHONE_PROFILE)
+constexpr bool kDiagnosticConsole = false;
+#else
+constexpr bool kDiagnosticConsole = true;
+#endif
 
 enum class ScanMode { typeA, jewel, mixed };
 
@@ -39,6 +44,9 @@ struct ScanConfig {
 
 // Built-in defaults, also used for bring-up before persistent settings exist.
 constexpr ScanConfig kDefaultScanConfig{ScanMode::jewel, 0, 250};
+#if defined(NFC_PHONE_PROFILE)
+static_assert(kDefaultScanConfig.mode == ScanMode::jewel, "Phone profile requires Jewel polling");
+#endif
 
 struct TagPresence {
     uint8_t uid[10] = {};
@@ -61,18 +69,18 @@ int16_t exchange(const char* stage, const uint8_t* command, uint8_t commandLengt
 {
     const int8_t ack = reader.writeCommand(command, commandLength);
     if (ack > 0) {
-        if (!startupComplete) {
+        if (kDiagnosticConsole && !startupComplete) {
             Serial.printf("PN532 I2C: %s: command write failed (Wire status %d)\n", stage, ack);
         }
         return -ack;
     }
     if (ack != 0) {
-        if (!startupComplete) {
+        if (kDiagnosticConsole && !startupComplete) {
             Serial.printf("PN532 I2C: %s: no valid command ACK (%d)\n", stage, ack);
         }
         return ack;
     }
-    if (!startupComplete && command[0] == PN532_COMMAND_GETFIRMWAREVERSION) {
+    if (kDiagnosticConsole && !startupComplete && command[0] == PN532_COMMAND_GETFIRMWAREVERSION) {
         Serial.println("PN532 I2C: GetFirmwareVersion: command ACK");
     }
 
@@ -80,7 +88,7 @@ int16_t exchange(const char* stage, const uint8_t* command, uint8_t commandLengt
         ? reader.readTagPollResponse(response, responseCapacity, kResponseTimeoutMs,
                                      kSdaPin, kSclPin, kClockHz, kWireTimeoutMs)
         : reader.readResponse(response, responseCapacity, kResponseTimeoutMs);
-    if (!startupComplete && length < 0) {
+    if (kDiagnosticConsole && !startupComplete && length < 0) {
         Serial.printf("PN532 I2C: %s: missing or invalid response (%d)\n", stage, length);
     }
     return length;
@@ -90,7 +98,7 @@ bool configure(const char* stage, const uint8_t* command, uint8_t commandLength)
 {
     uint8_t response[1] = {};
     const int16_t length = exchange(stage, command, commandLength, response, sizeof(response));
-    if (!startupComplete && length > 0) {
+    if (kDiagnosticConsole && !startupComplete && length > 0) {
         Serial.printf("PN532 I2C: %s: unexpected response payload (%d bytes)\n", stage, length);
     }
     return length == 0;
@@ -101,7 +109,7 @@ bool checkVersion()
     if (!busReady) {
         busReady = Wire.begin(kSdaPin, kSclPin, kClockHz);
         if (!busReady) {
-            if (!startupComplete) {
+            if (kDiagnosticConsole && !startupComplete) {
                 Serial.println("PN532 I2C: Wire initialization failed");
             }
             return false;
@@ -113,13 +121,13 @@ bool checkVersion()
     Wire.beginTransmission(Pn532I2cDiagnostic::address);
     const uint8_t status = Wire.endTransmission();
     if (status != 0) {
-        if (!startupComplete) {
+        if (kDiagnosticConsole && !startupComplete) {
             Serial.printf("PN532 I2C: address 0x24: probe failed (Wire status %u)\n",
                           static_cast<unsigned>(status));
         }
         return false;
     }
-    if (!startupComplete) {
+    if (kDiagnosticConsole && !startupComplete) {
         Serial.println("PN532 I2C: address 0x24: ACK");
     }
 
@@ -131,12 +139,12 @@ bool checkVersion()
         return false;
     }
     if (length != static_cast<int16_t>(sizeof(version)) || version[0] != 0x32) {
-        if (!startupComplete) {
+        if (kDiagnosticConsole && !startupComplete) {
             Serial.printf("PN532 I2C: GetFirmwareVersion: invalid version payload (%d bytes)\n", length);
         }
         return false;
     }
-    if (!startupComplete) {
+    if (kDiagnosticConsole && !startupComplete) {
         Serial.printf("PN532 I2C: firmware %u.%u (IC 0x%02X)\n",
                       static_cast<unsigned>(version[1]), static_cast<unsigned>(version[2]),
                       static_cast<unsigned>(version[0]));
@@ -155,6 +163,26 @@ bool startReader()
     return configure("SAMConfiguration", normalMode, sizeof(normalMode)) &&
            configure("RFConfiguration", passiveRetries, sizeof(passiveRetries));
 }
+
+#if defined(NFC_PHONE_PROFILE)
+template <size_t PrefixSize>
+void writeJewelEvent(const char (&prefix)[PrefixSize], const uint8_t* uid)
+{
+    constexpr char hex[] = "0123456789ABCDEF";
+    constexpr size_t uidStart = PrefixSize - 1;
+    char frame[uidStart + 8 + 1];
+    if (!Serial || Serial.availableForWrite() < static_cast<int>(sizeof(frame))) {
+        return;
+    }
+    std::memcpy(frame, prefix, uidStart);
+    for (size_t i = 0; i < 4; ++i) {
+        frame[uidStart + i * 2] = hex[uid[i] >> 4];
+        frame[uidStart + i * 2 + 1] = hex[uid[i] & 0x0F];
+    }
+    frame[sizeof(frame) - 1] = '\n';
+    Serial.write(frame, sizeof(frame));
+}
+#endif
 
 PollResult pollTag(uint8_t mode, TagPresence& tag)
 {
@@ -175,9 +203,14 @@ PollResult pollTag(uint8_t mode, TagPresence& tag)
                 tag.removalPending = true;
             }
             if (now - tag.firstEmptyMs >= kDefaultScanConfig.removalDebounceMs) {
+#if defined(NFC_PHONE_PROFILE)
+                writeJewelEvent("@MANTA/1 REMOVED ", tag.uid);
+#endif
                 tag.uidLength = 0;
                 tag.removalPending = false;
-                Serial.println(jewel ? "Jewel tag removed" : "Tag removed");
+                if (kDiagnosticConsole) {
+                    Serial.println(jewel ? "Jewel tag removed" : "Tag removed");
+                }
 #if defined(CONFIG_IDF_TARGET_ESP32C3)
                 const TagPresence& other = jewel ? typeATag : jewelTag;
                 if (other.uidLength) {
@@ -202,11 +235,15 @@ PollResult pollTag(uint8_t mode, TagPresence& tag)
     if (tag.uidLength != uidLength || std::memcmp(tag.uid, uid, uidLength) != 0) {
         std::memcpy(tag.uid, uid, uidLength);
         tag.uidLength = uidLength;
+#if defined(NFC_PHONE_PROFILE)
+        writeJewelEvent("@MANTA/1 TAG ", uid);
+#else
         Serial.print(jewel ? "Jewel tag UID:" : "Tag UID:");
         for (uint8_t i = 0; i < uidLength; ++i) {
             Serial.printf(" %02X", static_cast<unsigned>(uid[i]));
         }
         Serial.println();
+#endif
 #if defined(CONFIG_IDF_TARGET_ESP32C3)
         showUid(uid, uidLength);
 #endif
@@ -221,12 +258,17 @@ void setup()
     Serial.begin(115200, SERIAL_8N1, 44, 43);
 #else
     Serial.begin(115200);
+#if defined(NFC_PHONE_PROFILE)
+    Serial.setTxTimeoutMs(1);
+#endif
     uidDisplay.begin();
     showScanPrompt();
 #endif
-    Serial.printf("%s PN532 I2C diagnostic\n", kBoardName);
-    Serial.printf("%s: 115200 baud\n", kConsoleName);
-    Serial.printf("PN532 I2C: GPIO%d SDA, GPIO%d SCL, 100 kHz, 7-bit address 0x24\n", kSdaPin, kSclPin);
+    if (kDiagnosticConsole) {
+        Serial.printf("%s PN532 I2C diagnostic\n", kBoardName);
+        Serial.printf("%s: 115200 baud\n", kConsoleName);
+        Serial.printf("PN532 I2C: GPIO%d SDA, GPIO%d SCL, 100 kHz, 7-bit address 0x24\n", kSdaPin, kSclPin);
+    }
 }
 
 void loop()
@@ -237,7 +279,7 @@ void loop()
             delay(kRecoveryIntervalMs);
             return;
         }
-        if (!startupComplete) {
+        if (kDiagnosticConsole && !startupComplete) {
             const char* mode = kDefaultScanConfig.mode == ScanMode::jewel ? "Jewel/Topaz only" :
                                kDefaultScanConfig.mode == ScanMode::typeA ? "ISO14443A only" :
                                "ISO14443A and Jewel/Topaz";

@@ -1,5 +1,26 @@
 # NFC reader firmware specification
 
+## C3 phone USB profile
+
+**Delivery state** Implemented in `esp32c3_phone`. Physical USB capture of `REMOVED` and Android integration are pending.
+
+The profile uses the C3 native USB CDC port at 115200 baud and the shared 100 kHz PN532 bus on GPIO0 SDA and GPIO1 SCL. It scans Jewel/Topaz back-to-back with a 250 ms removal debounce.
+
+Each event uses one ASCII frame with single spaces and one trailing LF byte (`0A`). The UID is eight uppercase hexadecimal digits encoding all four bytes in read order, including leading zeros.
+
+| Event | Example for UID bytes `00 12 AB CD` | Bytes including LF |
+| --- | --- | --- |
+| Arrival | `@MANTA/1 TAG 0012ABCD\n` | 22 |
+| Confirmed removal | `@MANTA/1 REMOVED 0012ABCD\n` | 26 |
+
+In the examples, `\n` denotes a single LF byte. Reserve the prefix for these frames. Application startup and recovery are silent. The platform can emit boot text.
+
+The first valid UID emits `TAG` and holding it suppresses repeats. A direct swap emits only `TAG` for the new UID. A valid empty scan starts the removal debounce. A later valid empty scan at or after 250 ms emits `REMOVED` once for the last UID and rearms that UID. A valid tag read or transport failure clears pending removal. Both events are sent only at their transition, when CDC reports ready and can accept the full frame. Polling and OLED updates continue with the port closed. There is no application backlog, replay or handshake.
+
+`REMOVED` extends MANTA/1 without changing `TAG`. A consumer can clear its displayed tag when the removed UID matches. This also handles a removal received after opening the port while a tag was already present.
+
+The 72 × 40 OLED draws a static smiling manta across the idle screen at startup and after confirmed removal. The idle screen contains no text. A detected UID appears immediately as two centered rows of four uppercase hex digits.
+
 ## Shared I²C bench diagnostic
 
 The ESP32-C3 uses the OLED’s native 72×40 layout. At startup it shows two large centered rows, `SCAN` above `TAG`. Each new four-byte UID appears as two centered rows of four uppercase hex digits, preserving byte order and leading zeros. All digits must fit within the visible panel. Longer Type A UIDs use a smaller font. After confirmed removal of the last tag, the prompt returns. The OLED uses software I²C on GPIO5 SDA and GPIO6 SCL. The ESP32-S2 uses the serial event output alone.
