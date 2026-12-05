@@ -2,38 +2,35 @@
 
 ## C3 phone USB profile
 
-**Delivery state** Implemented in `esp32c3_phone`. Physical USB capture of `REMOVED` and Android integration are pending.
+The unified `esp32c3` firmware uses native USB CDC at 115200 baud. The PN532 uses hardware I²C on GPIO0 SDA and GPIO1 SCL at 100 kHz and address `0x24`, with separate 3.3 V pull-ups. The 72 by 40 OLED uses software I²C on GPIO5 SDA and GPIO6 SCL. It shows a smiling manta when idle and renders the full UID in two rows on detection.
 
-The profile uses the C3 native USB CDC port at 115200 baud and the shared 100 kHz PN532 bus on GPIO0 SDA and GPIO1 SCL. It scans Jewel/Topaz back-to-back with a 250 ms removal debounce.
-
-Each event uses one ASCII frame with single spaces and one trailing LF byte (`0A`). The UID is eight uppercase hexadecimal digits encoding all four bytes in read order, including leading zeros.
+Each event uses one ASCII frame with single spaces and a trailing LF (`0A`). The UID is uppercase hexadecimal in read order, including leading zeros. Jewel IDs use eight digits. Type A UIDs use eight, fourteen or twenty digits.
 
 | Event | Example for UID bytes `00 12 AB CD` | Bytes including LF |
 | --- | --- | --- |
 | Arrival | `@MANTA/1 TAG 0012ABCD\n` | 22 |
 | Confirmed removal | `@MANTA/1 REMOVED 0012ABCD\n` | 26 |
 
-In the examples, `\n` denotes a single LF byte. Reserve the prefix for these frames. Application startup and recovery are silent. The platform can emit boot text.
+In the examples, `\n` denotes a single LF byte. Reserve `@MANTA/1` for tag event frames. The existing Android parser accepts eight-digit UIDs, so use `mode jewel` for the established Jewel workflow. The USB console and OLED show the full seven-byte NTAG215 UID.
 
-The first valid UID emits `TAG` and holding it suppresses repeats. A direct swap emits only `TAG` for the new UID. A valid empty scan starts the removal debounce. A later valid empty scan at or after 250 ms emits `REMOVED` once for the last UID and rearms that UID. A valid tag read or transport failure clears pending removal. Both events are sent only at their transition, when CDC reports ready and can accept the full frame. Polling and OLED updates continue with the port closed. There is no application backlog, replay or handshake.
-
-`REMOVED` extends MANTA/1 without changing `TAG`. A consumer can clear its displayed tag when the removed UID matches. This also handles a removal received after opening the port while a tag was already present.
-
-The 72 × 40 OLED draws a static smiling manta across the idle screen at startup and after confirmed removal. The idle screen contains no text. A detected UID appears immediately as two centered rows of four uppercase hex digits.
+The first valid UID emits `TAG` and holding it suppresses repeats. A direct swap within one technology emits only `TAG` for the new UID. A valid empty scan starts the 250 ms removal debounce. A later valid empty scan at or after 250 ms emits `REMOVED` once and rearms the UID. A valid tag read clears pending removal for that technology. A transport failure clears pending removals and schedules reader recovery. Events are sent at their transition when CDC can accept the full frame. Polling and OLED updates continue with the port closed. There is no application backlog, replay or handshake.
 
 ## Shared I²C bench diagnostic
 
-The ESP32-C3 uses the OLED’s native 72×40 layout. At startup it shows two large centered rows, `SCAN` above `TAG`. Each new four-byte UID appears as two centered rows of four uppercase hex digits, preserving byte order and leading zeros. All digits must fit within the visible panel. Longer Type A UIDs use a smaller font. After confirmed removal of the last tag, the prompt returns. The OLED uses software I²C on GPIO5 SDA and GPIO6 SCL. The ESP32-S2 uses the serial event output alone.
+Use lowercase commands over the same USB port, terminated by LF, CR or CRLF. Each valid command replies with `OK mode=... debug=... reader=...` and includes the PN532 firmware version when ready. Invalid commands and failed saves reply with `ERR`.
 
-The active firmware polls the PN532 continuously from the same sketch on both boards. Both targets use address `0x24` at 100 kHz. For the separate-reader bench wiring, `esp32c3` uses GPIO0 SDA and GPIO1 SCL with native USB serial. The onboard OLED is wired to GPIO5 and GPIO6. The PN532 lines require their own 3.3 V pull-ups. `cucumber_s2_i2c` uses GPIO16 SDA and GPIO17 SCL with DEBUG UART0. Both consoles use 115200 baud.
+| Command | Behavior |
+| --- | --- |
+| `mode typea` | Scan ISO/IEC 14443 Type A only. This is the default when NVS has no valid saved mode. |
+| `mode jewel` | Scan Jewel/Topaz only. |
+| `mode mixed` | Scan Type A first and scan Jewel in the same cycle after a valid empty Type A reply. |
+| `mode` or `status` | Show the current mode, diagnostics setting and reader state. |
+| `debug`, `diagnose` or `debug on` | Enable human-readable PN532 diagnostics and tag logs for this boot. |
+| `debug off` | Disable human-readable diagnostics and tag logs. |
 
-Startup checks the address, firmware version and normal-mode configuration, then logs the active scan mode, interval and removal debounce. Both targets use `kDefaultScanConfig` in `src/main.cpp`. The current bench defaults are Jewel/Topaz only, back-to-back scans and a 250 ms removal debounce. A zero interval starts the next scan as soon as the current cycle finishes. A positive interval sets the minimum time between cycle starts. An I²C error can extend the cycle while the reader recovers.
+The firmware saves the selected mode in ESP32 NVS before applying it between scan cycles. A failed save leaves the current mode active. Sending the already saved mode does not rewrite it or clear presence. On a mode change the reader emits `REMOVED` for tracked UIDs, clears the display and starts polling the selected mode. A reboot restores the saved mode and starts with diagnostics off. PN532 polls are back-to-back. The command console remains available during the two-second recovery wait.
 
-Type A only runs one ISO/IEC 14443A scan per cycle. Jewel only runs one Jewel scan per cycle. Mixed mode scans Type A first and scans Jewel in the same cycle after a valid empty Type A reply.
-
-The built-in settings will serve as fallback defaults when persistent configuration is introduced. Serial is used for traces. Wi-Fi on both targets and Bluetooth LE on the ESP32-C3 are deferred.
-
-The sketch validates each frame and checksum and prints a newly detected UID on the first successful read. Type A tags expose 4-, 7- or 10-byte UIDs. Jewel returns a four-byte ID through its separate poll mode. The console prints `Tag UID:` for Type A and `Jewel tag UID:` for Jewel. For a reported tag, the first valid empty scan starts the removal debounce. The first valid empty scan at or after the debounce expires marks removal and rearms the UID report. A valid tag read of the corresponding technology or a transport failure clears the pending removal. After startup, serial output is limited to tag events. Verify the reader supply and 3.3 V-compatible SDA/SCL pull-ups per the [Electro bench procedure](../../../VectorMind/electro-context/projects/nfc-reader/README.md#i²c-comparison-on-the-cucumber).
+Application startup and recovery are silent with diagnostics off, while tag events and replies to commands remain available. The platform can emit boot text. With diagnostics on, the console logs reader initialization and transport failures and prints human-readable tag arrival and removal information alongside event frames. Follow the [Electro bench procedure](../../../VectorMind/electro-context/projects/nfc-reader/README.md#bench-checks) for reader supply and pull-up checks.
 
 ## Earlier ESP32-C3 OLED and HSU diagnostic
 
@@ -60,7 +57,7 @@ The diagnostic queries the reader's firmware version at startup and retries afte
 
 ## Cucumber v1.1 I²C bench diagnostic
 
-**Delivery state** The shared one-shot diagnostic above supersedes this earlier continuous-poll implementation.
+**Delivery state** Retired from the active build.
 
 The `cucumber_s2_i2c` target uses GPIO16 for SDA and GPIO17 for SCL at 100 kHz. The PN532 responds at 7-bit address `0x24` with switch 1 ON and switch 2 OFF after a reader power cycle. The four-wire harness uses ready-status polling. Verify the reader supply and 3.3 V-compatible pull-ups on the Cucumber side before joining the bus. See the [Electro I²C bench procedure](../../../VectorMind/electro-context/projects/nfc-reader/README.md#i²c-comparison-on-the-cucumber).
 

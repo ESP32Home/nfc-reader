@@ -1,52 +1,29 @@
 #include <Arduino.h>
 #include <PN532.h>
+#include <Preferences.h>
 #include <Wire.h>
 #include <cstring>
 
 #include "pn532_i2c_diagnostic.h"
-#if defined(CONFIG_IDF_TARGET_ESP32C3)
 #include "uid_display.h"
-#endif
 
 namespace {
-#if defined(CONFIG_IDF_TARGET_ESP32C3)
-constexpr char kBoardName[] = "ESP32-C3";
-constexpr char kConsoleName[] = "Native USB";
 constexpr int kSdaPin = 0;
 constexpr int kSclPin = 1;
-#elif defined(CONFIG_IDF_TARGET_ESP32S2)
-constexpr char kBoardName[] = "ESP32-S2 Cucumber v1.1";
-constexpr char kConsoleName[] = "DEBUG UART0";
-constexpr int kSdaPin = 16;
-constexpr int kSclPin = 17;
-#else
-#error Unsupported PN532 diagnostic board
-#endif
-
 constexpr uint32_t kClockHz = 100000;
 constexpr uint16_t kWireTimeoutMs = 25;
 constexpr uint16_t kResponseTimeoutMs = 150;
-constexpr uint32_t kRecoveryIntervalMs = 2000;
+constexpr uint16_t kRecoveryIntervalMs = 2000;
+constexpr uint16_t kRemovalDebounceMs = 250;
 constexpr uint8_t kJewelPollMode = 0x04;
-#if defined(NFC_PHONE_PROFILE)
-constexpr bool kDiagnosticConsole = false;
-#else
-constexpr bool kDiagnosticConsole = true;
-#endif
+constexpr char kSettingsNamespace[] = "nfc-reader";
+constexpr char kModeKey[] = "scan-mode";
+constexpr uint8_t kInvalidMode = 0xFF;
 
-enum class ScanMode { typeA, jewel, mixed };
-
-struct ScanConfig {
-    ScanMode mode;
-    uint32_t intervalMs; // Zero starts the next scan as soon as the current one finishes.
-    uint32_t removalDebounceMs;
-};
-
-// Built-in defaults, also used for bring-up before persistent settings exist.
-constexpr ScanConfig kDefaultScanConfig{ScanMode::jewel, 0, 250};
-#if defined(NFC_PHONE_PROFILE)
-static_assert(kDefaultScanConfig.mode == ScanMode::jewel, "Phone profile requires Jewel polling");
-#endif
+// These values are stored in NVS.
+enum class ScanMode : uint8_t { typeA = 0, jewel = 1, mixed = 2 };
+constexpr const char* kModeNames[] = {"typea", "jewel", "mixed"};
+constexpr size_t kModeCount = sizeof(kModeNames) / sizeof(kModeNames[0]);
 
 struct TagPresence {
     uint8_t uid[10] = {};
@@ -60,7 +37,12 @@ enum class PollResult { error, empty, present };
 Pn532I2cDiagnostic reader;
 bool busReady = false;
 bool readerReady = false;
-bool startupComplete = false;
+bool diagnosticsEnabled = false;
+bool readerRetryPending = false;
+uint32_t readerRetryStarted = 0;
+uint8_t readerVersion[2] = {};
+ScanMode scanMode = ScanMode::typeA;
+bool scanModeSaved = false;
 TagPresence typeATag;
 TagPresence jewelTag;
 
@@ -69,18 +51,18 @@ int16_t exchange(const char* stage, const uint8_t* command, uint8_t commandLengt
 {
     const int8_t ack = reader.writeCommand(command, commandLength);
     if (ack > 0) {
-        if (kDiagnosticConsole && !startupComplete) {
+        if (diagnosticsEnabled) {
             Serial.printf("PN532 I2C: %s: command write failed (Wire status %d)\n", stage, ack);
         }
         return -ack;
     }
     if (ack != 0) {
-        if (kDiagnosticConsole && !startupComplete) {
+        if (diagnosticsEnabled) {
             Serial.printf("PN532 I2C: %s: no valid command ACK (%d)\n", stage, ack);
         }
         return ack;
     }
-    if (kDiagnosticConsole && !startupComplete && command[0] == PN532_COMMAND_GETFIRMWAREVERSION) {
+    if (diagnosticsEnabled && command[0] == PN532_COMMAND_GETFIRMWAREVERSION) {
         Serial.println("PN532 I2C: GetFirmwareVersion: command ACK");
     }
 
@@ -88,7 +70,7 @@ int16_t exchange(const char* stage, const uint8_t* command, uint8_t commandLengt
         ? reader.readTagPollResponse(response, responseCapacity, kResponseTimeoutMs,
                                      kSdaPin, kSclPin, kClockHz, kWireTimeoutMs)
         : reader.readResponse(response, responseCapacity, kResponseTimeoutMs);
-    if (kDiagnosticConsole && !startupComplete && length < 0) {
+    if (diagnosticsEnabled && length < 0) {
         Serial.printf("PN532 I2C: %s: missing or invalid response (%d)\n", stage, length);
     }
     return length;
@@ -98,7 +80,7 @@ bool configure(const char* stage, const uint8_t* command, uint8_t commandLength)
 {
     uint8_t response[1] = {};
     const int16_t length = exchange(stage, command, commandLength, response, sizeof(response));
-    if (kDiagnosticConsole && !startupComplete && length > 0) {
+    if (diagnosticsEnabled && length > 0) {
         Serial.printf("PN532 I2C: %s: unexpected response payload (%d bytes)\n", stage, length);
     }
     return length == 0;
@@ -109,7 +91,7 @@ bool checkVersion()
     if (!busReady) {
         busReady = Wire.begin(kSdaPin, kSclPin, kClockHz);
         if (!busReady) {
-            if (kDiagnosticConsole && !startupComplete) {
+            if (diagnosticsEnabled) {
                 Serial.println("PN532 I2C: Wire initialization failed");
             }
             return false;
@@ -121,13 +103,13 @@ bool checkVersion()
     Wire.beginTransmission(Pn532I2cDiagnostic::address);
     const uint8_t status = Wire.endTransmission();
     if (status != 0) {
-        if (kDiagnosticConsole && !startupComplete) {
+        if (diagnosticsEnabled) {
             Serial.printf("PN532 I2C: address 0x24: probe failed (Wire status %u)\n",
                           static_cast<unsigned>(status));
         }
         return false;
     }
-    if (kDiagnosticConsole && !startupComplete) {
+    if (diagnosticsEnabled) {
         Serial.println("PN532 I2C: address 0x24: ACK");
     }
 
@@ -139,16 +121,13 @@ bool checkVersion()
         return false;
     }
     if (length != static_cast<int16_t>(sizeof(version)) || version[0] != 0x32) {
-        if (kDiagnosticConsole && !startupComplete) {
+        if (diagnosticsEnabled) {
             Serial.printf("PN532 I2C: GetFirmwareVersion: invalid version payload (%d bytes)\n", length);
         }
         return false;
     }
-    if (kDiagnosticConsole && !startupComplete) {
-        Serial.printf("PN532 I2C: firmware %u.%u (IC 0x%02X)\n",
-                      static_cast<unsigned>(version[1]), static_cast<unsigned>(version[2]),
-                      static_cast<unsigned>(version[0]));
-    }
+    readerVersion[0] = version[1];
+    readerVersion[1] = version[2];
     return true;
 }
 
@@ -164,25 +143,32 @@ bool startReader()
            configure("RFConfiguration", passiveRetries, sizeof(passiveRetries));
 }
 
-#if defined(NFC_PHONE_PROFILE)
 template <size_t PrefixSize>
-void writeJewelEvent(const char (&prefix)[PrefixSize], const uint8_t* uid)
+void writeTagEvent(const char (&prefix)[PrefixSize], const TagPresence& tag)
 {
     constexpr char hex[] = "0123456789ABCDEF";
     constexpr size_t uidStart = PrefixSize - 1;
-    char frame[uidStart + 8 + 1];
-    if (!Serial || Serial.availableForWrite() < static_cast<int>(sizeof(frame))) {
+    char frame[uidStart + 2 * sizeof(tag.uid) + 1];
+    const size_t frameLength = uidStart + 2 * tag.uidLength + 1;
+    if (!Serial || Serial.availableForWrite() < static_cast<int>(frameLength)) {
         return;
     }
     std::memcpy(frame, prefix, uidStart);
-    for (size_t i = 0; i < 4; ++i) {
-        frame[uidStart + i * 2] = hex[uid[i] >> 4];
-        frame[uidStart + i * 2 + 1] = hex[uid[i] & 0x0F];
+    for (size_t i = 0; i < tag.uidLength; ++i) {
+        frame[uidStart + i * 2] = hex[tag.uid[i] >> 4];
+        frame[uidStart + i * 2 + 1] = hex[tag.uid[i] & 0x0F];
     }
-    frame[sizeof(frame) - 1] = '\n';
-    Serial.write(frame, sizeof(frame));
+    frame[frameLength - 1] = '\n';
+    Serial.write(frame, frameLength);
 }
-#endif
+
+void clearTag(TagPresence& tag)
+{
+    if (tag.uidLength != 0) {
+        writeTagEvent("@MANTA/1 REMOVED ", tag);
+        tag = {};
+    }
+}
 
 PollResult pollTag(uint8_t mode, TagPresence& tag)
 {
@@ -202,23 +188,17 @@ PollResult pollTag(uint8_t mode, TagPresence& tag)
                 tag.firstEmptyMs = now;
                 tag.removalPending = true;
             }
-            if (now - tag.firstEmptyMs >= kDefaultScanConfig.removalDebounceMs) {
-#if defined(NFC_PHONE_PROFILE)
-                writeJewelEvent("@MANTA/1 REMOVED ", tag.uid);
-#endif
-                tag.uidLength = 0;
-                tag.removalPending = false;
-                if (kDiagnosticConsole) {
+            if (now - tag.firstEmptyMs >= kRemovalDebounceMs) {
+                clearTag(tag);
+                if (diagnosticsEnabled) {
                     Serial.println(jewel ? "Jewel tag removed" : "Tag removed");
                 }
-#if defined(CONFIG_IDF_TARGET_ESP32C3)
                 const TagPresence& other = jewel ? typeATag : jewelTag;
                 if (other.uidLength) {
                     showUid(other.uid, other.uidLength);
                 } else {
                     showScanPrompt();
                 }
-#endif
             }
         }
         return PollResult::empty;
@@ -228,6 +208,9 @@ PollResult pollTag(uint8_t mode, TagPresence& tag)
     if (length < uidOffset || response[0] != 1 || response[1] != 1 ||
         (uidLength != 4 && uidLength != 7 && uidLength != 10) ||
         length < uidOffset + uidLength) {
+        if (diagnosticsEnabled) {
+            Serial.println("PN532 I2C: invalid tag response");
+        }
         return PollResult::error;
     }
     tag.removalPending = false;
@@ -235,84 +218,170 @@ PollResult pollTag(uint8_t mode, TagPresence& tag)
     if (tag.uidLength != uidLength || std::memcmp(tag.uid, uid, uidLength) != 0) {
         std::memcpy(tag.uid, uid, uidLength);
         tag.uidLength = uidLength;
-#if defined(NFC_PHONE_PROFILE)
-        writeJewelEvent("@MANTA/1 TAG ", uid);
-#else
-        Serial.print(jewel ? "Jewel tag UID:" : "Tag UID:");
-        for (uint8_t i = 0; i < uidLength; ++i) {
-            Serial.printf(" %02X", static_cast<unsigned>(uid[i]));
+        writeTagEvent("@MANTA/1 TAG ", tag);
+        if (diagnosticsEnabled) {
+            Serial.print(jewel ? "Jewel tag UID:" : "Tag UID:");
+            for (uint8_t i = 0; i < uidLength; ++i) {
+                Serial.printf(" %02X", static_cast<unsigned>(uid[i]));
+            }
+            Serial.println();
         }
-        Serial.println();
-#endif
-#if defined(CONFIG_IDF_TARGET_ESP32C3)
         showUid(uid, uidLength);
-#endif
     }
     return PollResult::present;
+}
+
+void loadScanMode()
+{
+    Preferences settings;
+    if (settings.begin(kSettingsNamespace, true)) {
+        const uint8_t savedMode = settings.getUChar(kModeKey, kInvalidMode);
+        if (savedMode < kModeCount) {
+            scanMode = static_cast<ScanMode>(savedMode);
+            scanModeSaved = true;
+        }
+    }
+}
+
+bool saveScanMode(ScanMode requestedMode)
+{
+    if (scanModeSaved && requestedMode == scanMode) {
+        return true;
+    }
+    Preferences settings;
+    return settings.begin(kSettingsNamespace) &&
+           settings.putUChar(kModeKey, static_cast<uint8_t>(requestedMode)) == sizeof(uint8_t);
+}
+
+void printStatus()
+{
+    Serial.printf("OK mode=%s debug=%s reader=%s",
+                  kModeNames[static_cast<uint8_t>(scanMode)],
+                  diagnosticsEnabled ? "on" : "off",
+                  readerReady ? "ready" : "retrying");
+    if (readerReady) {
+        Serial.printf(" firmware=%u.%u", static_cast<unsigned>(readerVersion[0]),
+                      static_cast<unsigned>(readerVersion[1]));
+    }
+    Serial.println();
+}
+
+void handleCommand(const char* line)
+{
+    if (std::strcmp(line, "debug") == 0 || std::strcmp(line, "diagnose") == 0 ||
+        std::strcmp(line, "debug on") == 0) {
+        diagnosticsEnabled = true;
+        printStatus();
+        return;
+    }
+    if (std::strcmp(line, "debug off") == 0) {
+        diagnosticsEnabled = false;
+        printStatus();
+        return;
+    }
+    if (std::strcmp(line, "mode") == 0 || std::strcmp(line, "status") == 0) {
+        printStatus();
+        return;
+    }
+    if (std::strncmp(line, "mode ", 5) == 0) {
+        for (uint8_t mode = 0; mode < kModeCount; ++mode) {
+            if (std::strcmp(line + 5, kModeNames[mode]) != 0) {
+                continue;
+            }
+            const auto requestedMode = static_cast<ScanMode>(mode);
+            if (!saveScanMode(requestedMode)) {
+                Serial.println("ERR could not save mode");
+                return;
+            }
+            if (requestedMode != scanMode) {
+                clearTag(typeATag);
+                clearTag(jewelTag);
+                scanMode = requestedMode;
+                showScanPrompt();
+            }
+            scanModeSaved = true;
+            printStatus();
+            return;
+        }
+    }
+    Serial.println("ERR use mode [typea|jewel|mixed], status, debug [on|off], or diagnose");
+}
+
+void serviceSerial()
+{
+    static char line[32];
+    static size_t length = 0;
+    static bool invalid = false;
+
+    // Bound the USB work per cycle so continuous input cannot starve the reader.
+    for (size_t bytes = 0; bytes < sizeof(line); ++bytes) {
+        const int byte = Serial.read();
+        if (byte < 0) {
+            return;
+        }
+        if (byte == '\n' || byte == '\r') {
+            if (invalid) {
+                Serial.println("ERR invalid command line");
+            } else if (length != 0) {
+                line[length] = '\0';
+                handleCommand(line);
+            }
+            length = 0;
+            invalid = false;
+        } else if (byte < ' ' || byte > '~' || length == sizeof(line) - 1) {
+            invalid = true;
+        } else if (!invalid) {
+            line[length++] = static_cast<char>(byte);
+        }
+    }
+}
+
+void scheduleReaderRetry()
+{
+    readerReady = false;
+    readerRetryPending = true;
+    readerRetryStarted = millis();
+    typeATag.removalPending = false;
+    jewelTag.removalPending = false;
 }
 }
 
 void setup()
 {
-#if defined(CONFIG_IDF_TARGET_ESP32S2)
-    Serial.begin(115200, SERIAL_8N1, 44, 43);
-#else
     Serial.begin(115200);
-#if defined(NFC_PHONE_PROFILE)
     Serial.setTxTimeoutMs(1);
-#endif
+    loadScanMode();
     uidDisplay.begin();
     showScanPrompt();
-#endif
-    if (kDiagnosticConsole) {
-        Serial.printf("%s PN532 I2C diagnostic\n", kBoardName);
-        Serial.printf("%s: 115200 baud\n", kConsoleName);
-        Serial.printf("PN532 I2C: GPIO%d SDA, GPIO%d SCL, 100 kHz, 7-bit address 0x24\n", kSdaPin, kSclPin);
-    }
 }
 
 void loop()
 {
+    serviceSerial();
     if (!readerReady) {
-        readerReady = startReader();
-        if (!readerReady) {
-            delay(kRecoveryIntervalMs);
+        if (readerRetryPending && millis() - readerRetryStarted < kRecoveryIntervalMs) {
+            delay(1);
             return;
         }
-        if (kDiagnosticConsole && !startupComplete) {
-            const char* mode = kDefaultScanConfig.mode == ScanMode::jewel ? "Jewel/Topaz only" :
-                               kDefaultScanConfig.mode == ScanMode::typeA ? "ISO14443A only" :
-                               "ISO14443A and Jewel/Topaz";
-            if (kDefaultScanConfig.intervalMs == 0) {
-                Serial.printf("PN532 I2C: polling %s back-to-back\n", mode);
-            } else {
-                Serial.printf("PN532 I2C: polling %s every %lu ms\n",
-                              mode, static_cast<unsigned long>(kDefaultScanConfig.intervalMs));
-            }
-            Serial.printf("PN532 I2C: removal debounce %lu ms\n",
-                          static_cast<unsigned long>(kDefaultScanConfig.removalDebounceMs));
-            startupComplete = true;
+        readerReady = startReader();
+        if (!readerReady) {
+            scheduleReaderRetry();
+            return;
+        }
+        readerRetryPending = false;
+        if (diagnosticsEnabled) {
+            printStatus();
         }
     }
 
-    const uint32_t started = millis();
     PollResult result = PollResult::empty;
-    if (kDefaultScanConfig.mode != ScanMode::jewel) {
+    if (scanMode != ScanMode::jewel) {
         result = pollTag(PN532_MIFARE_ISO14443A, typeATag);
     }
-    if (kDefaultScanConfig.mode != ScanMode::typeA && result == PollResult::empty) {
+    if (scanMode != ScanMode::typeA && result == PollResult::empty) {
         result = pollTag(kJewelPollMode, jewelTag);
     }
     if (result == PollResult::error) {
-        readerReady = false;
-        typeATag.removalPending = false;
-        jewelTag.removalPending = false;
-        delay(kRecoveryIntervalMs);
-        return;
-    }
-
-    const uint32_t elapsed = millis() - started;
-    if (elapsed < kDefaultScanConfig.intervalMs) {
-        delay(kDefaultScanConfig.intervalMs - elapsed);
+        scheduleReaderRetry();
     }
 }

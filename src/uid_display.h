@@ -21,7 +21,6 @@ static void drawDisplayRow(int row, const char* text, bool large)
 static void showScanPrompt()
 {
     uidDisplay.clearBuffer();
-#if defined(NFC_PHONE_PROFILE)
     // Leave a small margin around the manta on the 72 × 40 panel.
     constexpr int outline[][2] = {
         {3, 4}, {20, 12}, {28, 7}, {43, 7}, {51, 12}, {68, 4},
@@ -38,10 +37,6 @@ static void showScanPrompt()
     uidDisplay.drawLine(38, 22, 41, 19);
     uidDisplay.drawLine(36, 28, 36, 32);
     uidDisplay.drawLine(36, 32, 42, 35);
-#else
-    drawDisplayRow(0, "SCAN", true);
-    drawDisplayRow(1, "TAG", true);
-#endif
     uidDisplay.sendBuffer();
 }
 
