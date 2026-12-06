@@ -7,6 +7,10 @@
 #include "pn532_i2c_diagnostic.h"
 #include "uid_display.h"
 
+#ifdef MANTA_BLE
+#include "tag_ble.h"
+#endif
+
 namespace {
 constexpr int kSdaPin = 0;
 constexpr int kSclPin = 1;
@@ -162,11 +166,19 @@ void writeTagEvent(const char (&prefix)[PrefixSize], const TagPresence& tag)
     Serial.write(frame, frameLength);
 }
 
+void publishPresence()
+{
+#ifdef MANTA_BLE
+    publishBlePresence(typeATag.uid, typeATag.uidLength, jewelTag.uid, jewelTag.uidLength);
+#endif
+}
+
 void clearTag(TagPresence& tag)
 {
     if (tag.uidLength != 0) {
         writeTagEvent("@MANTA/1 REMOVED ", tag);
         tag = {};
+        publishPresence();
     }
 }
 
@@ -219,6 +231,7 @@ PollResult pollTag(uint8_t mode, TagPresence& tag)
         std::memcpy(tag.uid, uid, uidLength);
         tag.uidLength = uidLength;
         writeTagEvent("@MANTA/1 TAG ", tag);
+        publishPresence();
         if (diagnosticsEnabled) {
             Serial.print(jewel ? "Jewel tag UID:" : "Tag UID:");
             for (uint8_t i = 0; i < uidLength; ++i) {
@@ -351,6 +364,9 @@ void setup()
     Serial.begin(115200);
     Serial.setTxTimeoutMs(1);
     loadScanMode();
+#ifdef MANTA_BLE
+    startTagBle();
+#endif
     uidDisplay.begin();
     showScanPrompt();
 }

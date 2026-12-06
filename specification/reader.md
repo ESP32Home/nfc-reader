@@ -11,9 +11,15 @@ Each event uses one ASCII frame with single spaces and a trailing LF (`0A`). The
 | Arrival | `@MANTA/1 TAG 0012ABCD\n` | 22 |
 | Confirmed removal | `@MANTA/1 REMOVED 0012ABCD\n` | 26 |
 
-In the examples, `\n` denotes a single LF byte. Reserve `@MANTA/1` for tag event frames. The existing Android parser accepts eight-digit UIDs, so use `mode jewel` for the established Jewel workflow. The USB console and OLED show the full seven-byte NTAG215 UID.
+In the examples, `\n` denotes a single LF byte. Reserve `@MANTA/1` for tag event frames. The Android parser accepts 8, 14 and 20 hexadecimal digits. Use `mode jewel` for Jewel tags and `mode typea` or `mode mixed` for Type A tags. The USB console and OLED show the full seven-byte NTAG215 UID.
 
 The first valid UID emits `TAG` and holding it suppresses repeats. A direct swap within one technology emits only `TAG` for the new UID. A valid empty scan starts the 250 ms removal debounce. A later valid empty scan at or after 250 ms emits `REMOVED` once and rearms the UID. A valid tag read clears pending removal for that technology. A transport failure clears pending removals and schedules reader recovery. Events are sent at their transition when CDC can accept the full frame. Polling and OLED updates continue with the port closed. There is no application backlog, replay or handshake.
+
+## Bluetooth LE profile
+
+The `esp32c3_ble` environment keeps the USB console and adds the Manta NFC Reader BLE service. USB and BLE share the PN532 polling state and UID widths. BLE discovery advertises the Manta service UUID. Clients subscribe to acknowledged indications and can read the complete current presence at any time.
+
+The [integration plan](../../../VectorMind/electro-context/plans/2026-12/06/nfc-reader-ble/plan.md#ble-contract) specifies the byte layout and bench checks.
 
 ## Shared I²C bench diagnostic
 
