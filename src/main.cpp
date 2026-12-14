@@ -50,11 +50,7 @@ bool diagnosticsEnabled = false;
 bool readerRetryPending = false;
 uint32_t readerRetryStarted = 0;
 uint8_t readerVersion[2] = {};
-#ifdef MANTA_SUPERMINI
-ScanMode scanMode = ScanMode::jewel;
-#else
 ScanMode scanMode = ScanMode::typeA;
-#endif
 bool scanModeSaved = false;
 TagPresence typeATag;
 TagPresence jewelTag;
