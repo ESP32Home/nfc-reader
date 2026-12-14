@@ -1,5 +1,6 @@
 #pragma once
 
+#ifdef MANTA_OLED
 #include <U8g2lib.h>
 
 // Software I2C keeps the PN532 hardware controller on GPIO0/GPIO1.
@@ -40,6 +41,12 @@ static void showScanPrompt()
     uidDisplay.sendBuffer();
 }
 
+static void startDisplay()
+{
+    uidDisplay.begin();
+    showScanPrompt();
+}
+
 static void showUid(const uint8_t* uid, uint8_t length)
 {
     constexpr char hex[] = "0123456789ABCDEF";
@@ -56,3 +63,8 @@ static void showUid(const uint8_t* uid, uint8_t length)
     }
     uidDisplay.sendBuffer();
 }
+#else
+static inline void startDisplay() {}
+static inline void showScanPrompt() {}
+static inline void showUid(const uint8_t*, uint8_t) {}
+#endif

@@ -21,13 +21,17 @@ The `esp32c3_ble` environment keeps the USB console and adds the Manta NFC Reade
 
 The [integration plan](../../../VectorMind/electro-context/plans/2026-12/06/nfc-reader-ble/plan.md#ble-contract) specifies the byte layout and bench checks.
 
+## ESP32-C3 SuperMini V2 profile
+
+The `esp32c3_supermini` environment uses the same BLE service and USB CDC console at 115200 baud. It uses hardware I²C on GPIO4 SDA and GPIO3 SCL at 100 kHz and address `0x24`. It performs no display initialization or updates. Jewel/Topaz is the initial mode when there is no valid NVS setting.
+
 ## Shared I²C bench diagnostic
 
 Use lowercase commands over the same USB port, terminated by LF, CR or CRLF. Each valid command replies with `OK mode=... debug=... reader=...` and includes the PN532 firmware version when ready. Invalid commands and failed saves reply with `ERR`.
 
 | Command | Behavior |
 | --- | --- |
-| `mode typea` | Scan ISO/IEC 14443 Type A only. This is the default when NVS has no valid saved mode. |
+| `mode typea` | Scan ISO/IEC 14443 Type A only. This is the default on the OLED profiles when NVS has no valid saved mode. |
 | `mode jewel` | Scan Jewel/Topaz only. |
 | `mode mixed` | Scan Type A first and scan Jewel in the same cycle after a valid empty Type A reply. |
 | `mode` or `status` | Show the current mode, diagnostics setting and reader state. |

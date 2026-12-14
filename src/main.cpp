@@ -12,8 +12,13 @@
 #endif
 
 namespace {
+#ifdef MANTA_SUPERMINI
+constexpr int kSdaPin = 4;
+constexpr int kSclPin = 3;
+#else
 constexpr int kSdaPin = 0;
 constexpr int kSclPin = 1;
+#endif
 constexpr uint32_t kClockHz = 100000;
 constexpr uint16_t kWireTimeoutMs = 25;
 constexpr uint16_t kResponseTimeoutMs = 150;
@@ -45,7 +50,11 @@ bool diagnosticsEnabled = false;
 bool readerRetryPending = false;
 uint32_t readerRetryStarted = 0;
 uint8_t readerVersion[2] = {};
+#ifdef MANTA_SUPERMINI
+ScanMode scanMode = ScanMode::jewel;
+#else
 ScanMode scanMode = ScanMode::typeA;
+#endif
 bool scanModeSaved = false;
 TagPresence typeATag;
 TagPresence jewelTag;
@@ -367,8 +376,7 @@ void setup()
 #ifdef MANTA_BLE
     startTagBle();
 #endif
-    uidDisplay.begin();
-    showScanPrompt();
+    startDisplay();
 }
 
 void loop()
